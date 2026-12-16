@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 from ..app import App
 from ..audio import AudioPlayer, Spectrum
 from ..util import fit
-from ..widgets import button, hbar
+from ..widgets import button, hbar, MenuItem
 from .music import fmt_t
 
 BASE = os.getenv('FLASH_RADIO_URL', 'http://vega.fritz.box:6868').rstrip('/')
@@ -30,15 +30,18 @@ class FlashRadio(App):
     name = 'flashradio'
     title = 'Flash Radio'
     icon = ')))'
-    size = (76, 24)
-    min_size = (48, 18)
+    size = (80, 31)
+    min_size = (50, 25)
     single = True
 
     def __init__(self, wm, win, **kw):
         super().__init__(wm, win)
         self.state = {}
         self.genres = []
-        self.choice = None
+        self.pending = {}
+        self.models = []
+        self.refresh_models = 0
+        self.en = wm.cfg.get('flash_language', 'de') == 'en'
         self.error = ''
         self.busy = False
         self.listening = False
@@ -51,33 +54,40 @@ class FlashRadio(App):
         self.every(3, self.fetch)
         self.every(.125, self.tick)
 
+    def tr(self, de, en):
+        return en if self.en else de
+
+    def settings(self):
+        return {**self.state.get('settings', {}), **self.pending}
+
     def fetch(self, action='state'):
         if self.busy:
             if action != 'state':
-                self.wm.toast('Radio aktualisiert gerade. Bitte erneut versuchen.')
+                self.wm.toast(self.tr('Bitte erneut versuchen.', 'Please try again.'))
             return
         self.busy = True
-        selected = self.choice
+        selected = self.pending.copy()
+        refresh = time.monotonic() >= self.refresh_models
 
         def work():
             genres = self.genres or [g['name'] for g in api('genres')]
-            if action == 'genre':
-                settings = api('state')['settings']
-                settings['genre'] = selected
-                state = api('settings', settings)
+            models = api('models') if refresh else self.models
+            if action == 'apply':
+                state = api('settings', selected)
             elif action == 'skip':
                 state = api('skip', {})
             else:
                 state = api('state')
-            return genres, state
+            return genres, state, models
 
         def done(result):
-            self.genres, self.state = result
+            self.genres, self.state, self.models = result
+            if refresh:
+                self.refresh_models = time.monotonic() + 90
             self.stamp = time.monotonic()
             self.busy = False
             self.error = ''
-            if self.choice == self.state['settings']['genre']:
-                self.choice = None
+            self.pending = {k:v for k,v in self.pending.items() if self.state['settings'].get(k) != v}
             self.invalidate()
 
         def failed(exc):
@@ -113,7 +123,30 @@ class FlashRadio(App):
     def proc_info(self):
         return 'live' if self.player.playing else ''
 
+    def change(self, field, value):
+        if self.state.get('settings', {}).get(field) == value:
+            self.pending.pop(field, None)
+        else:
+            self.pending[field] = value
+        self.invalidate()
+
+    def menu(self, field, title, choices, start=0):
+        count = min(14, max(3, self.wm.h-6))
+        value = self.settings().get(field)
+        def page(offset):
+            return lambda: self.menu(field, title, choices, offset)
+        items = [MenuItem(fit(name, min(50, self.wm.w-9)).rstrip(),
+                          lambda k=k: self.change(field, k), checked=value == k)
+                 for k, name in choices[start:start+count]]
+        if start:
+            items.insert(0, MenuItem('<<', page(start-count)))
+        if start+count < len(choices):
+            items.append(MenuItem('>>', page(start+count)))
+        if items:
+            self.wm.menu(items, self.win.x+3, self.win.y+3, title=title)
+
     def on_click(self, key, ev):
+        settings = self.settings()
         if key == 'play':
             self.listening = not self.listening
             if self.listening:
@@ -124,17 +157,59 @@ class FlashRadio(App):
         elif key in ('+', '-'):
             self.player.volume = min(1., max(0., round(self.player.volume + (.1 if key == '+' else -.1), 1)))
         elif key in ('left', 'right') and self.genres:
-            current = self.choice or self.state['settings']['genre']
+            current = settings['genre']
             i = self.genres.index(current) if current in self.genres else 0
-            self.choice = self.genres[(i + (1 if key == 'right' else -1)) % len(self.genres)]
-        elif key == 'apply' and self.choice:
-            self.fetch('genre')
+            self.change('genre', self.genres[(i + (1 if key == 'right' else -1)) % len(self.genres)])
+        elif key == 'lang':
+            self.en = not self.en
+            self.wm.cfg['flash_language'] = 'en' if self.en else 'de'
+            self.wm.cfg.save()
+        elif key == 'model':
+            self.menu(key, 'OpenCode', [(m['id'], m['name']+' / '+m['id'].split('/')[0]) for m in self.models])
+        elif key == 'genre':
+            self.menu(key, 'Genre', [(g, self.genre_label(g)) for g in self.genres])
+        elif key == 'vocals':
+            self.menu(key, self.tr('Gesang','Vocals'), [('auto','Auto'), ('instrumental','Instrumental'),
+                                                       ('de',self.tr('Deutsch','German')), ('en',self.tr('Englisch','English'))])
+        elif key == 'length':
+            self.menu(key, self.tr('Laenge','Length'), [(None,'Auto')]+[(s,fmt_t(s)) for s in (90,120,180,240,300,420)])
+        elif key == 'bpm':
+            def tempo(value):
+                if not value.strip() or value == '0':
+                    self.change('bpm', None)
+                elif value.isdecimal() and 40 <= int(value) <= 220:
+                    self.change('bpm', int(value))
+                else:
+                    self.wm.toast('BPM: 40-220')
+            self.wm.prompt('Tempo', 'BPM 40-220 (0 = Auto)', str(settings.get('bpm') or 0), tempo, parent=self.win)
+        elif key == 'extra':
+            self.wm.prompt('Flash Radio', 'Prompt', settings.get('extra',''),
+                           lambda text:self.change('extra',text.strip()[:600]), parent=self.win)
+        elif key in ('less','more'):
+            self.change('variance', max(0,min(100,settings.get('variance',35)+(5 if key=='more' else -5))))
+        elif isinstance(key, tuple) and key[0]=='variance':
+            self.change('variance', max(0,min(100,round(100*(ev.x-13)/(key[1]-1)))))
+        elif key == 'apply' and self.pending:
+            self.fetch('apply')
         elif key == 'skip' and self.state.get('current'):
             self.fetch('skip')
         self.invalidate()
 
+    def genre_label(self, g):
+        if self.en:
+            return {'Zufall':'Shuffle','Frei (nur eigener Prompt)':'Custom prompt only','Frei':'Custom'}.get(g,g)
+        return g
+
+    def on_mouse(self, ev):
+        if ev.kind == 'drag' and isinstance(self.pressed, tuple) and self.pressed[0]=='variance':
+            self.on_click(self.pressed, ev)
+            return True
+        return super().on_mouse(ev)
+
     def on_key(self, ev):
         action = {' ': 'play', 'n': 'skip', 'enter': 'apply', 'left': 'left',
+                  'up':'more', 'down':'less', 'm':'model', 'g':'genre', 'l':'lang',
+                  'p':'extra', 'v':'vocals', 'b':'bpm', 'd':'length',
                   'right': 'right', '+': '+', '-': '-', '=': '+'}.get(ev.key)
         if not action:
             return False
@@ -145,18 +220,22 @@ class FlashRadio(App):
         th, w, h = self.th, cv.w, cv.h
         s = self.state
         cur = s.get('current') or {}
-        active = s.get('settings', {}).get('genre', '')
+        active = self.genre_label(s.get('settings', {}).get('genre', ''))
+        form = self.settings()
+        tr = self.tr
         queue = s.get('queue', [])
         status = 'LIVE' if self.player.playing else 'RECONNECT' if self.listening else 'STOP'
         cv.fill(0, 0, w, 1, th.c('on_accent', 'accent'))
         cv.put(1, 0, '))) FLASH RADIO  /  BERLIN', th.c('on_accent', 'accent', 1))
+        button(self,cv,w-18,0,'EN' if self.en else 'DE','lang')
         cv.put(w-12, 0, status.rjust(10), th.c('on_accent', 'accent'))
-        cv.put(2, 2, fit(cur.get('title') or active or 'Verbinde mit VEGA ...', w-4), th.c('bright', 'win', 1))
-        info = cur.get('genre') or ('Leertaste startet den Sender' if not s.get('on') else s.get('status', ''))
+        title = 'Flash News' if self.en and cur.get('bulletin') else cur.get('title')
+        cv.put(2, 2, fit(title or active or tr('Verbinde ...','Connecting ...'), w-4), th.c('bright', 'win', 1))
+        info = self.genre_label(cur.get('genre')) or (tr('Leertaste startet den Sender','Press Space to start') if not s.get('on') else tr(s.get('status',''),'Preparing music ...'))
         if cur.get('bpm'):
             info += '  /  %s BPM' % cur['bpm']
         cv.put(2, 3, fit(info, w-4), th.c('accent2', 'win'))
-        rows = min(8, h-16)
+        rows = min(7, h-23)
         cv.fill(2, 5, w-4, rows, th.c('dim', 'raised'))
         for i, level in enumerate(self.levels):
             a, b = 2+i*(w-4)//20, 2+(i+1)*(w-4)//20
@@ -170,21 +249,36 @@ class FlashRadio(App):
         hbar(cv, 9, y, w-18, pos/dur if dur else 0, th, bg='field')
         cv.put(w-7, y, fmt_t(dur), th.c('dim', 'win'))
         button(self, cv, 2, y+2, 'Stop' if self.listening else 'Play', 'play', primary=True)
-        button(self, cv, 10, y+2, 'Weiter', 'skip', enabled=bool(cur and any(t['status']=='bereit' for t in queue)))
+        button(self, cv, 10, y+2, tr('Weiter','Next'), 'skip', enabled=bool(cur and any(t['status']=='bereit' for t in queue)))
         button(self, cv, w-19, y+2, '-', '-')
         cv.put(w-14, y+2, 'Vol %3d%%' % round(self.player.volume*100), th.c('text', 'win'))
         button(self, cv, w-5, y+2, '+', '+')
         button(self, cv, 2, y+4, '<', 'left')
-        cv.put(6, y+4, fit(self.choice or active, w-21), th.c('accent' if self.choice else 'text', 'win'))
+        button(self,cv,6,y+4,fit(self.genre_label(form.get('genre','')),w-24),'genre',primary='genre' in self.pending)
         button(self, cv, w-15, y+4, '>', 'right')
-        button(self, cv, w-11, y+4, 'Setzen', 'apply', enabled=bool(self.choice))
-        cv.put(2, y+6, fit('DANACH  /  %s Hoerer' % s.get('listeners', 0), w-4), th.c('accent', 'win'))
-        for i, t in enumerate(queue[:h-y-9]):
-            detail = fmt_t(t['duration']) if t['status']=='bereit' else t['status']
-            cv.put(2, y+7+i, fit(t['title'] or t['genre'], w-18) + fit(detail, 14, 'right'), th.c('text','win'))
-        line = self.error or s.get('error') or s.get('news') or s.get('status') or 'VEGA ...'
+        button(self, cv, w-11, y+4, tr('Setzen','Apply'), 'apply', enabled=bool(self.pending), active=bool(self.pending))
+        model = form.get('model','')
+        button(self,cv,2,y+6,fit('LLM   '+model+'  v',w-6),'model',primary='model' in self.pending)
+        val = form.get('variance',35)
+        cv.put(2,y+8,tr('Varianz','Variation'),th.c('text','win'))
+        hbar(cv,13,y+8,w-24,val/100,th,bg='field')
+        self.zone(13,y+8,w-24,1,('variance',w-24))
+        cv.put(w-9,y+8,'%3d %%'%val,th.c('accent','win'))
+        button(self,cv,2,y+10,tr('Gesang ','Vocals ')+str(form.get('vocals','auto')), 'vocals')
+        button(self,cv,23,y+10,'BPM '+str(form.get('bpm') or 'Auto'), 'bpm')
+        button(self,cv,34,y+10,tr('Zeit ','Time ')+(fmt_t(form['length']) if form.get('length') else 'Auto'),'length')
+        button(self,cv,2,y+12,fit('Prompt: '+(form.get('extra') or '-'),w-6),'extra')
+        cv.put(2, y+14, fit(tr('DANACH  /  %s Hoerer','UP NEXT  /  %s listeners') % s.get('listeners', 0), w-4), th.c('accent', 'win'))
+        for i, t in enumerate(queue[:h-y-17]):
+            detail = fmt_t(t['duration']) if t['status']=='bereit' else tr(t['status'],'in production')
+            label = 'Flash News' if self.en and t['bulletin'] else t['title'] or self.genre_label(t['genre'])
+            cv.put(2, y+15+i, fit(label, w-18) + fit(detail, 14, 'right'), th.c('text','win'))
+        summary = 'Studio ready' if s.get('on') else 'Standby'
+        if s.get('news'):
+            summary = 'Newsroom: retry scheduled' if s.get('news_retry') else 'Preparing news'
+        line = self.error or s.get('error') or tr(s.get('news') or s.get('status') or '...', summary)
         cv.put(2, h-2, fit(line, w-4), th.c('dim', 'win'))
-        cv.put(0, h-1, fit(' Space Play/Stop  N Weiter  <> Genre  Enter OK  +/- Vol', w), th.c('text', 'raised'))
+        cv.put(0, h-1, fit(' Space:Play  G:Genre  M:LLM  L:DE/EN  Enter:OK  +/-:Vol  N:Skip  P:Prompt', w), th.c('text', 'raised'))
 
 
 APP = FlashRadio
