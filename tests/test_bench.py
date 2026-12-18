@@ -166,6 +166,30 @@ class TestRegistration(unittest.TestCase):
     def test_rungs_sorted(self):
         self.assertEqual(bench.RUNGS, sorted(set(bench.RUNGS)))
         self.assertIn(bench.DEFAULT_DIGITS, bench.RUNGS)
+        self.assertGreaterEqual(bench.MAX_DIGITS, 5000000)
+        self.assertTrue(all(bench.MIN_DIGITS <= r <= bench.MAX_DIGITS for r in bench.RUNGS))
+
+
+class TestDigitsInput(unittest.TestCase):
+    def test_parse_plain_and_separators(self):
+        self.assertEqual(bench.parse_digits('50000'), 50000)
+        self.assertEqual(bench.parse_digits('1.000.000'), 1000000)
+        self.assertEqual(bench.parse_digits('2 500 000'), 2500000)
+        self.assertEqual(bench.parse_digits('1_500_000'), 1500000)
+
+    def test_parse_bounds_and_invalid(self):
+        self.assertEqual(bench.parse_digits(str(bench.MIN_DIGITS)), bench.MIN_DIGITS)
+        self.assertEqual(bench.parse_digits(str(bench.MAX_DIGITS)), bench.MAX_DIGITS)
+        for bad in (None, '', '  ', 'abc', '12x', '999', str(bench.MAX_DIGITS + 1), '-50000'):
+            self.assertIsNone(bench.parse_digits(bad))
+
+    def test_step_digits(self):
+        self.assertEqual(bench.step_digits(50000, 1), 100000)
+        self.assertEqual(bench.step_digits(50000, -1), 20000)
+        self.assertEqual(bench.step_digits(250000, 1), 500000)
+        self.assertEqual(bench.step_digits(250000, -1), 200000)
+        self.assertEqual(bench.step_digits(bench.RUNGS[0], -1), bench.RUNGS[0])
+        self.assertEqual(bench.step_digits(bench.RUNGS[-1], 1), bench.RUNGS[-1])
 
 
 if __name__ == '__main__':

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Pi-Benchmark: mehr Stellen, freie Eingabe.** `[d]` öffnet ein Eingabefeld
+  für die Stellen pro Kern (1 000 bis 5 000 000, Tausenderpunkte/-kommas und
+  Leerzeichen werden akzeptiert); die Presets reichen jetzt bis 1 000 000
+  (`-`/`+` springt auf die nächste Stufe). Jeder Kern bekommt weiterhin einen
+  eigenen Worker-Prozess – auf dem X61s laufen damit zwei, auf dem R61 mit
+  Celeron 540 nur einer, weil die CPU einen Kern hat. Große Läufe startet man
+  mit `s` und lässt sie einfach laufen; der Temperatur-/Lüftergraph läuft weiter.
+  Auf dem X61s installiert (18.12.2026).
+
 - **The ASCII look dithers its colours.** `ascii` art put one palette colour on
   every cell - the nearest hue - so a sky or a skin tone jumped between two entries
   in hard bands. Now the two palette entries that bracket a colour are mixed from

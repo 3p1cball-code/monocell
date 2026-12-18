@@ -20,8 +20,10 @@ from .. import hardware
 from ..app import App
 from ..util import fit
 
-RUNGS = [1000, 2000, 5000, 10000, 20000, 50000, 100000]
+RUNGS = [1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000]
 DEFAULT_DIGITS = 50000  # ~15 s per core on an L7700: long enough for the fan
+MIN_DIGITS = 1000
+MAX_DIGITS = 5000000    # a custom run this size keeps an L7700 busy for days
 LONG_TESTS = [300, 600, 900, 1800, 3600]   # seconds: 5, 10, 15, 30, 60 min
 DEFAULT_LONG = 600
 HISTORY = 7200          # samples kept, two per second (one hour: the longest test)
@@ -61,6 +63,32 @@ def next_duration(current):
     except ValueError:
         return LONG_TESTS[0]
     return LONG_TESTS[(i + 1) % len(LONG_TESTS)]
+
+
+def parse_digits(text):
+    """Digit count from user input, allowing , . _ and spaces as separators."""
+    if text is None:
+        return None
+    cleaned = re.sub(r'[\s_,.]', '', str(text).strip())
+    if not cleaned or not cleaned.isdigit():
+        return None
+    value = int(cleaned)
+    if value < MIN_DIGITS or value > MAX_DIGITS:
+        return None
+    return value
+
+
+def step_digits(current, direction):
+    """Next preset rung above or below `current` (custom values snap to a rung)."""
+    if direction > 0:
+        for rung in RUNGS:
+            if rung > current:
+                return rung
+    else:
+        for rung in reversed(RUNGS):
+            if rung < current:
+                return rung
+    return current
 
 
 class TempStats:
@@ -335,9 +363,26 @@ class Bench(App):
     def step(self, direction):
         if self.running or self.long:
             return
-        i = RUNGS.index(self.digits) if self.digits in RUNGS else len(RUNGS) - 2
-        self.digits = RUNGS[max(0, min(len(RUNGS) - 1, i + direction))]
+        self.digits = step_digits(self.digits, direction)
         self.invalidate()
+
+    def set_digits(self, value):
+        if self.running or self.long:
+            return False
+        digits = parse_digits(value)
+        if digits is None:
+            self.wm.toast('Digits must be %s - %s' % (human(MIN_DIGITS), human(MAX_DIGITS)), 'red')
+            return False
+        self.digits = digits
+        self.invalidate()
+        return True
+
+    def ask_digits(self):
+        if self.running or self.long:
+            return
+        self.wm.prompt('Pi digits',
+                       'Digits per core (%s - %s):' % (human(MIN_DIGITS), human(MAX_DIGITS)),
+                       str(self.digits), self.set_digits, parent=self.win)
 
     def cycle_duration(self):
         if self.running or self.long:
@@ -526,15 +571,16 @@ class Bench(App):
 
     def hints(self, cv, y, w):
         th = self.th
-        items = [('[s]', 'start'), ('[l]', '%d min' % (self.long_secs // 60)), ('[x]', 'stop'),
-                 ('[-/+]', 'digits'), ('[t]', 'duration'), ('[r]', 'reset')]
+        items = [('[s]', 'start'), ('[l]', '%dm' % (self.long_secs // 60)), ('[x]', 'stop'),
+                 ('[-/+]', 'digits'), ('[d]', 'set'), ('[t]', 'dur'), ('[r]', 'reset')]
         x = 0
-        for key, label in items:
+        for i, (key, label) in enumerate(items):
+            gap = ' ' if i < len(items) - 1 else ''
             self.zone(x, y, len(key), 1, key)
             cv.put(x, y, key, th.c('accent', 'win') if self.hover == key else th.c('dim', 'win'))
             x += len(key)
-            cv.put(x, y, ' ' + label + '  ', th.c('dim', 'win'))
-            x += len(label) + 3
+            cv.put(x, y, ' ' + label + gap, th.c('dim', 'win'))
+            x += len(label) + 1 + len(gap)
 
     def on_click(self, key, ev):
         if key == '[s]':
@@ -548,6 +594,8 @@ class Bench(App):
                 self.stop()
         elif key == '[-/+]':
             self.step(1)
+        elif key == '[d]':
+            self.ask_digits()
         elif key == '[t]':
             self.cycle_duration()
         elif key == '[r]':
@@ -568,6 +616,8 @@ class Bench(App):
             self.step(1)
         elif k in ('-', '_', 'left'):
             self.step(-1)
+        elif k == 'd':
+            self.ask_digits()
         elif k == 't':
             self.cycle_duration()
         elif k == 'r':
