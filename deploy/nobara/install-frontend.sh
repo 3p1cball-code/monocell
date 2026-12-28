@@ -215,7 +215,7 @@ block = '''# >>> monocell console >>>
 # added by deploy/nobara/install-frontend.sh - remove this block for a plain shell login
 if [ -z "${SSH_CONNECTION:-}" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] \\
    && [ -z "${MONOCELL_NO_AUTOSTART:-}" ]; then
-    if [ "$(tty 2>/dev/null)" = "/dev/tty1" ] && command -v monocell >/dev/null 2>&1; then
+    if [ -t 0 ] && [ -t 1 ] && [ "$(tty 2>/dev/null)" = "/dev/tty1" ] && command -v monocell >/dev/null 2>&1; then
         TERM=linux exec monocell
     fi
 fi
