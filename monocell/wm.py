@@ -748,6 +748,7 @@ class WM:
         self._clip = clip.load()
         self._clip_mtime = clip.mtime()
         self.middle_scroll = None
+        self.middle_pos = (0, 0)        # where the arrow stays while scrolling
         self.middle_last = (0, 0)
         self.middle_acc = 0.0
         self.middle_moved = False
@@ -2460,16 +2461,18 @@ class WM:
     def handle_mouse(self, ev):
         now = time.monotonic()
         mx, my = ev.x, ev.y
-        if (mx, my) != self.mouse_pos:
+        if self.middle_scroll is not None:
+            mx, my = self.middle_pos         # scroll without moving the pointer
+        elif (mx, my) != self.mouse_pos:
             self.mouse_pos = (mx, my)
             if self.term.mice:
                 self.dirty = True
         if self.middle_scroll is not None:
             win = self.middle_scroll
             if ev.kind == 'drag':
-                self.middle_acc += ev.y - self.middle_last[1]
+                self.middle_acc += ev.dy if ev.dy else ev.y - self.middle_last[1]
                 self.middle_acc = max(-8.0, min(8.0, self.middle_acc))
-                self.middle_last = (mx, my)
+                self.middle_last = (ev.x, ev.y)
                 n = 0
                 while abs(self.middle_acc) >= 1.0 and n < 4:
                     kind = 'wheeldown' if self.middle_acc > 0 else 'wheelup'
@@ -2484,6 +2487,8 @@ class WM:
                     self.middle_moved = True
                 if n:
                     self.dirty = True
+                return
+            if ev.kind == 'move':
                 return
             if ev.kind == 'up':
                 self.middle_scroll = None
@@ -2623,6 +2628,7 @@ class WM:
                 self.activate(win)
             if ev.button == 1 and part == 'content' and win.app and 'alt' not in ev.mods:
                 self.middle_scroll = win
+                self.middle_pos = (mx, my)
                 self.middle_last = (mx, my)
                 self.middle_acc = 0.0
                 self.middle_moved = False

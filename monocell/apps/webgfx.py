@@ -633,6 +633,8 @@ class WebGfx:
         term = self.wm.term
         if not self.sess:
             return True
+        if self.middle is not None and ev.kind in ('drag', 'move', 'up'):
+            return self.middle_scroll(ev, term)
         x, y = to_screen(ev.x, ev.y, term.w, term.h, self.sess.screen)
         x, y = self.move_pointer(x, y)         # the drawn arrow tip, not the raw cell
         H = self.sess.screen[1]
@@ -647,8 +649,8 @@ class WebGfx:
                 d = (-WHEEL_STEP if ev.kind == 'wheelup' else WHEEL_STEP) / self.zoom
                 page.wheel(cx, cy, d)
             return True
-        if ev.button == 1 or (self.middle is not None and ev.kind in ('drag', 'up')):
-            return self.middle_scroll(ev, x, y)
+        if ev.button == 1:
+            return self.middle_scroll(ev, term, x, y)
         if not page:
             return True
         y = min(y, H - HUD_H - 1)
@@ -684,17 +686,25 @@ class WebGfx:
             btn = 'left' if self.buttons & 1 else 'none'
             self.page.mouse('mouseMoved', mv[0], mv[1], btn, 0, self.buttons)
 
-    def middle_scroll(self, ev, x, y):
-        """Middle button + TrackPoint scrolls the page (as everywhere in monocell)."""
+    def middle_scroll(self, ev, term, x=None, y=None):
+        """Middle button + TrackPoint scrolls the page (as everywhere in monocell);
+        the arrow stays where the scroll started."""
         if ev.kind == 'down':
-            self.middle = [y, 0.0]
-        elif ev.kind == 'drag' and self.middle is not None:
-            self.middle[1] += y - self.middle[0]
+            self.middle = [y, 0.0, x, y]      # last y, accumulated, frozen x, frozen y
+        elif self.middle is not None and ev.kind in ('drag', 'move'):
+            if x is None:
+                x, y = to_screen(ev.x, ev.y, term.w, term.h, self.sess.screen)
+            if ev.dy:
+                dy = ev.dy * self.sess.screen[1] / float(max(1, term.h))
+            else:
+                dy = y - self.middle[0]
             self.middle[0] = y
+            self.middle[1] += dy
             steps = int(self.middle[1] / MIDDLE_STEP)
+            fx, fy = self.middle[2], self.middle[3]
             if steps and self.page:
                 self.middle[1] -= steps * MIDDLE_STEP
-                cx, cy = self.css_point(x, y)
+                cx, cy = self.css_point(fx, fy)
                 self.page.wheel(cx, cy, steps * WHEEL_STEP / 3.0 / self.zoom)
         elif ev.kind == 'up':
             self.middle = None

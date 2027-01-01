@@ -53,18 +53,23 @@ class Key:
 
 
 class Mouse:
-    __slots__ = ('kind', 'x', 'y', 'button', 'mods', 'clicks')
+    __slots__ = ('kind', 'x', 'y', 'button', 'mods', 'clicks', 'dx', 'dy')
 
-    def __init__(self, kind, x, y, button=0, mods=frozenset(), clicks=1):
+    def __init__(self, kind, x, y, button=0, mods=frozenset(), clicks=1, dx=0.0, dy=0.0):
         self.kind = kind      # down up drag move wheelup wheeldown
         self.x = x
         self.y = y
         self.button = button  # 0 left 1 middle 2 right
         self.mods = mods
         self.clicks = clicks
+        # movement in cells while the pointer stays put (middle scroll); dx is unused
+        # for now, dy lets the window scroll even though the arrow does not move
+        self.dx = dx
+        self.dy = dy
 
     def moved(self, dx, dy):
-        return Mouse(self.kind, self.x - dx, self.y - dy, self.button, self.mods, self.clicks)
+        return Mouse(self.kind, self.x - dx, self.y - dy, self.button, self.mods,
+                     self.clicks, self.dx, self.dy)
 
     def __repr__(self):
         return 'Mouse(%s %d,%d b%d)' % (self.kind, self.x, self.y, self.button)
@@ -363,16 +368,23 @@ class MiceReader:
             fine = self.fine
             ox, oy = (self.fx, self.fy) if fine else (int(self.fx), int(self.fy))
             top = 0.001 if fine else 1           # fine: right up to the last pixel
-            self.fx = max(0, min(self.cols - top, self.fx + dx * self.speed))
-            self.fy = max(0, min(self.rows - top, self.fy - dy * self.speed * 0.5))
-            x, y = (self.fx, self.fy) if fine else (int(self.fx), int(self.fy))
+            mdx = dx * self.speed
+            mdy = -dy * self.speed * 0.5
             btns = b0 & 7
+            frozen = bool(btns & 4)              # middle held: scroll, arrow stays put
+            if not frozen:
+                self.fx = max(0, min(self.cols - top, self.fx + mdx))
+                self.fy = max(0, min(self.rows - top, self.fy + mdy))
+            x, y = (self.fx, self.fy) if fine else (int(self.fx), int(self.fy))
             for bit, bn in ((1, 0), (4, 1), (2, 2)):
                 if (btns & bit) and not (self.buttons & bit):
                     out.append(Mouse('down', x, y, bn))
                 elif not (btns & bit) and (self.buttons & bit):
                     out.append(Mouse('up', x, y, bn))
-            if (x, y) != (ox, oy):
+            if frozen:
+                if mdx or mdy:
+                    out.append(Mouse('drag', x, y, 1, dx=mdx, dy=mdy))
+            elif (x, y) != (ox, oy):
                 held = [bn for bit, bn in ((1, 0), (4, 1), (2, 2)) if btns & bit]
                 out.append(Mouse('drag', x, y, held[0]) if held else Mouse('move', x, y))
             if dz:
