@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **KDE Connect: klare Meldung statt D-Bus-Fehler.** Ist ein gekoppeltes Gerät nicht
+  erreichbar, zeigt die App beim Senden, Pingen oder Klingeln jetzt „<Name> is not
+  reachable“ statt `error: No such object path …/share` und schickt gar nicht erst
+  einen Auftrag. `kdeconnect-cli` läuft für die Geräteliste unter `LC_ALL=C.UTF-8`,
+  damit „paired/reachable“ auch bei deutscher Locale erkannt wird. Eine leere
+  X-Zwischenablage meldet „KDE Connect clipboard is empty“ statt eines xclip-Fehlers.
+  Neue Tests in `tests/test_core.py`; auf X61s und Workstation eingespielt (01.01.2027).
+
 - **Pi-Benchmark: mehr Stellen, freie Eingabe.** `[d]` öffnet ein Eingabefeld
   für die Stellen pro Kern (1 000 bis 5 000 000, Tausenderpunkte/-kommas und
   Leerzeichen werden akzeptiert); die Presets reichen jetzt bis 1 000 000

@@ -563,6 +563,18 @@ class TestKDEConnect(unittest.TestCase):
         self.assertFalse(d[1]['reachable'])
         self.assertFalse(d[2]['paired'])
 
+    def test_cli_env_english(self):
+        from monocell.apps.kdeconnect import cli_env
+        self.assertEqual(cli_env().get('LC_ALL'), 'C.UTF-8')
+
+    def test_friendly_error_unreachable(self):
+        from monocell.apps.kdeconnect import friendly_error
+        err = "error: No such object path '/modules/kdeconnect/devices/abc/share'\n"
+        self.assertEqual(friendly_error('Pixel 9', '', err),
+                         'Pixel 9 is not reachable')
+        self.assertEqual(friendly_error('Pixel 9', 'first\nlast line\n', ''),
+                         'last line')
+
 
 class TestWebParse(unittest.TestCase):
     def test_layout_table_rows(self):

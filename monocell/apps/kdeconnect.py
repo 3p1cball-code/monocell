@@ -30,6 +30,22 @@ def parse_devices(out):
     return devs
 
 
+def cli_env():
+    """Keep kdeconnect-cli output English so the state words parse everywhere."""
+    env = dict(os.environ)
+    env['LC_ALL'] = 'C.UTF-8'
+    return env
+
+
+def friendly_error(name, out, err):
+    lines = (err or out or '').strip().splitlines()
+    msg = lines[-1].strip()[:140] if lines else 'failed'
+    low = msg.lower()
+    if 'no such object path' in low or 'not reachable' in low:
+        return '%s is not reachable' % name
+    return msg
+
+
 class KDEConnect(App):
     name = 'kdeconnect'
     title = 'KDE Connect'
@@ -53,10 +69,10 @@ class KDEConnect(App):
         self.every(12, self.refresh)
 
     # ------------------------------------------------------------ commands
-    def run(self, args, timeout=20):
+    def run(self, args, timeout=20, env=None):
         try:
             p = subprocess.run(['kdeconnect-cli'] + args, capture_output=True,
-                               text=True, timeout=timeout)
+                               text=True, timeout=timeout, env=env)
         except FileNotFoundError:
             return 127, '', 'kdeconnect-cli not installed'
         except subprocess.TimeoutExpired:
@@ -70,7 +86,7 @@ class KDEConnect(App):
             return
 
         def work():
-            return self.run(['-l'], 8)
+            return self.run(['-l'], 8, env=cli_env())
 
         def done(res):
             rc, out, err = res
@@ -94,6 +110,11 @@ class KDEConnect(App):
         dev = self.device()
         if not dev or self.busy:
             return
+        if args and args[0] != '--unpair' and not dev['reachable']:
+            self.msg = '%s is not reachable' % dev['name']
+            self.wm.toast(self.msg, 'yellow')
+            self.invalidate()
+            return
         self.busy = label
         self.msg = label + '...'
         self.invalidate()
@@ -104,9 +125,11 @@ class KDEConnect(App):
         def done(res):
             rc, out, err = res
             self.busy = ''
-            txt = (out or err or '').strip().splitlines()
-            self.msg = (txt[-1][:140] if txt else ('%s ok' % label)) if rc == 0 else \
-                       ((err or out or 'failed').strip().splitlines()[-1][:140])
+            if rc == 0:
+                txt = (out or err or '').strip().splitlines()
+                self.msg = txt[-1][:140] if txt else ('%s ok' % label)
+            else:
+                self.msg = friendly_error(dev['name'], out, err)
             self.refresh()
 
         def fail(e):
@@ -162,8 +185,12 @@ class KDEConnect(App):
     def pull_clipboard(self):
         rc, out, err = self.xclip('-selection', 'clipboard', '-o')
         if rc != 0:
-            self.wm.toast('No X clipboard on %s (%s)' % (self.display, (err or '').strip()[:60]),
-                          'yellow')
+            msg = (err or '').strip()
+            if 'target string not available' in msg.lower():
+                self.wm.toast('KDE Connect clipboard is empty', 'yellow')
+            else:
+                self.wm.toast('No X clipboard on %s (%s)' % (self.display, msg[:60]),
+                              'yellow')
             return
         out = out.rstrip('\n')
         if not out:
