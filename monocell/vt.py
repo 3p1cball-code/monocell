@@ -22,7 +22,7 @@ _wide = {}
 
 
 def glyph(c):
-    """Return the ASCII replacement for a non-ASCII char, padded to its cell width."""
+    """Return the cell replacement for a non-ASCII char, padded to its cell width."""
     r = _wide.get(c)
     if r is None:
         eaw = unicodedata.east_asian_width(c)

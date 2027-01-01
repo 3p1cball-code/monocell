@@ -34,6 +34,20 @@ class TestUtil(unittest.TestCase):
     def test_umlauts_kept_by_default(self):
         self.assertEqual(util.clean('Größe'), 'Größe')
 
+    def test_unknown_chars_transliterate_or_show_replacement(self):
+        util.UNICODE = False
+        util.clear_cache()
+        try:
+            self.assertEqual(util.clean('Привет, мир'), 'Privet, mir')
+            self.assertEqual(util.clean('αβγ'), 'abg')
+            self.assertEqual(util.clean('Łódź'), 'Lódz')
+            self.assertEqual(util.clean('🚀 ✅'), '^ v')
+            self.assertEqual(util.clean('中文'), '\ufffd\ufffd')
+            self.assertNotIn('?', util.clean('中文'))
+        finally:
+            util.UNICODE = True
+            util.clear_cache()
+
     def test_emoji_and_pua(self):
         self.assertEqual(util.clean('😀'), '☺')
         self.assertEqual(util.clean('\ue0b0'), '>')

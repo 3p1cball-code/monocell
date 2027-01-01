@@ -844,6 +844,8 @@ class ConsoleFont:
             from PIL import Image
             i = self.umap.get(ch, ord(ch) if ord(ch) < len(self.glyphs) and not self.umap else None)
             if i is None:
+                i = self.umap.get('\ufffd')
+            if i is None:
                 i = self.umap.get('?', ord('?'))
             data = self.glyphs[i]
             g = Image.frombytes('1', (self.nb * 8, self.h), bytes(data)).crop((0, 0, self.w, self.h))
