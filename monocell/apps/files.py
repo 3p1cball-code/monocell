@@ -176,8 +176,72 @@ def places():
     return out[:18]
 
 
+NETWORK_FS = {
+    'cifs', 'smb3', 'smbfs', 'nfs', 'nfs4', 'davfs', 'davfs2', '9p', 'afs',
+    'fuse.sshfs', 'fuse.rclone', 'fuse.s3fs', 'fuse.smbnetfs',
+    'fuse.davfs', 'fuse.gvfsd-fuse',
+}
+
+
+def _unescape_mount(s):
+    return (s.replace('\\040', ' ').replace('\\011', '\t')
+             .replace('\\012', '\n').replace('\\134', '\\'))
+
+
+def mount_fstype(path):
+    """Filesystem type of the mount containing path ('' if unknown)."""
+    try:
+        rp = os.path.realpath(path)
+    except OSError:
+        rp = os.path.abspath(path)
+    best, fst = -1, ''
+    try:
+        with open('/proc/mounts') as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mp = _unescape_mount(parts[1])
+                prefix = mp if mp.endswith('/') else mp + '/'
+                if rp == mp.rstrip('/') or rp.startswith(prefix):
+                    if len(mp) > best:
+                        best, fst = len(mp), parts[2]
+    except OSError:
+        return ''
+    return fst
+
+
+def is_network_path(path):
+    fst = mount_fstype(path)
+    return fst in NETWORK_FS or fst.startswith(('fuse.sshfs', 'fuse.rclone'))
+
+
+def can_trash(path):
+    """Only rename-based trash on the home filesystem; never copy across mounts."""
+    if is_network_path(path):
+        return False
+    try:
+        tpath = os.path.join(HOME, '.local', 'share')
+        return os.stat(path).st_dev == os.stat(tpath).st_dev
+    except OSError:
+        return False
+
+
+def remove_path(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
 def trash(path):
-    """freedesktop.org trash."""
+    """Move to trash if it is the same filesystem, else delete permanently.
+
+    Returns True when moved to trash, False when permanently deleted.
+    """
+    if not can_trash(path):
+        remove_path(path)
+        return False
     tdir = os.path.join(HOME, '.local', 'share', 'Trash')
     os.makedirs(os.path.join(tdir, 'files'), exist_ok=True)
     os.makedirs(os.path.join(tdir, 'info'), exist_ok=True)
@@ -191,6 +255,7 @@ def trash(path):
         f.write('[Trash Info]\nPath=%s\nDeletionDate=%s\n' % (urllib.parse.quote(path),
                                                                time.strftime('%Y-%m-%dT%H:%M:%S')))
     shutil.move(path, os.path.join(tdir, 'files', name))
+    return True
 
 
 class FileList:
@@ -820,7 +885,8 @@ class Files(App):
             MenuItem('Cut', lambda: self.clip('cut'), 'Ctrl+X', enabled=has),
             MenuItem('Paste', self.paste, 'Ctrl+V', enabled=bool(getattr(self.wm, 'file_clip', None))),
             MenuItem('Rename', self.rename, 'F2', enabled=bool(e)),
-            MenuItem('Move to trash', self.delete, 'Del', enabled=has),
+            MenuItem('Delete permanently' if has and any(not can_trash(x.path) for x in sel)
+                     else 'Move to trash', self.delete, 'Del', enabled=has),
             None,
             MenuItem('Search...', self.start_search, 'Ctrl+F'),
             MenuItem('New folder', self.new_folder, 'F7'),
@@ -971,20 +1037,54 @@ class Files(App):
         if not sel:
             return
         names = ', '.join(e.name for e in sel[:3]) + ('...' if len(sel) > 3 else '')
+        n_trash = sum(1 for e in sel if can_trash(e.path))
+        n_delete = len(sel) - n_trash
 
         def yes():
             def work():
+                trashed = deleted = 0
+                errors = []
                 for e in sel:
-                    trash(e.path)
-                return len(sel)
+                    try:
+                        if trash(e.path):
+                            trashed += 1
+                        else:
+                            deleted += 1
+                    except OSError as exc:
+                        errors.append('%s: %s' % (e.name, exc))
+                return trashed, deleted, errors
 
-            def ok(n):
-                self.wm.toast('Moved %d item(s) to trash' % n)
+            def ok(res):
+                trashed, deleted, errors = res
+                if errors:
+                    self.wm.toast('Delete failed: %s' % errors[0], 'red', 8)
+                elif trashed and deleted:
+                    self.wm.toast('Moved %d to trash, deleted %d permanently' % (trashed, deleted))
+                elif deleted:
+                    self.wm.toast('Deleted %d item(s) permanently' % deleted)
+                else:
+                    self.wm.toast('Moved %d item(s) to trash' % trashed)
                 self.fl.refresh(keep=None)
                 self.invalidate()
             self.thread(work, ok)
-        self.wm.confirm('Move to trash', 'Move %d item(s) to the trash?\n%s' % (len(sel), names), yes,
-                        yes='Trash', parent=self.win)
+
+        if n_delete:
+            if n_trash:
+                title = 'Delete permanently'
+                text = ('Move %d item(s) to trash and permanently delete %d?\n%s\n'
+                        'Network drives and other filesystems are not moved to trash.'
+                        % (n_trash, n_delete, names))
+                yes_label = 'Continue'
+            else:
+                title = 'Delete permanently'
+                text = ('Permanently delete %d item(s)?\n%s\n'
+                        'Network drives and other filesystems are not moved to trash.'
+                        % (n_delete, names))
+                yes_label = 'Delete'
+            self.wm.confirm(title, text, yes, yes=yes_label, parent=self.win)
+        else:
+            self.wm.confirm('Move to trash', 'Move %d item(s) to the trash?\n%s' % (len(sel), names),
+                            yes, yes='Trash', parent=self.win)
 
     def new_folder(self):
         def ok(name):
