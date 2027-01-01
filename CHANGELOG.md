@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 — 2027-01-02
 
 - **Mauszeiger bleibt beim Scrollen stehen.** Mittlere Taste + Trackpoint/Maus
   scrollt weiter das Fenster unter dem Zeiger, aber der Zeiger bleibt an der Stelle

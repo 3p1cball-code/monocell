@@ -80,7 +80,8 @@ Maus: Titelleiste ziehen = verschieben, an den Rand ziehen = andocken (oben = ma
 links/rechts = halbe Breite, Ecke = Viertel), Kanten/Ecken ziehen = Größe ändern,
 Doppelklick auf den Titel = maximieren, Rechtsklick auf Titel/Taskleiste/Desktop = Menü.
 **Mittlere Maustaste halten und ziehen** (auch mit dem Trackpoint) scrollt das Fenster
-unter dem Zeiger – im Terminal durch den Scrollback, in Listen und Seiten.
+unter dem Zeiger – im Terminal durch den Scrollback, in Listen und Seiten. Der Zeiger
+bleibt dabei stehen, wo das Scrollen begonnen hat.
 
 | Taste | Wirkung |
 |---|---|
