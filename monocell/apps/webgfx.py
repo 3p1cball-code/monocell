@@ -133,6 +133,7 @@ class WebGfx:
         self.incoming = None           # newest decoded frame from the reader thread
         self.stats = [0, 0.0, 0]       # frames composed, ms in compose, last JPEG bytes
         self.stat_at = time.monotonic()
+        self.cert_tries = 0            # certificate errors retried once (a portal's own CA)
 
     # ---------------------------------------------------------- lifecycle
     def start(self):
@@ -400,11 +401,46 @@ class WebGfx:
             self.refresh_hud()
 
     def on_url(self, url):
-        if url:
-            self.url = url
-            self.editing = False
-            self.hover = ''
+        if not url:
+            return
+        if url.startswith(('chrome-error://', 'chrome-untrusted://', 'devtools://')):
+            # Chromium's own error page ("this site can't be reached"). Taking its
+            # URL would poison the address bar: the text view cannot fetch a
+            # chrome-error address, so every later reload failed with "unknown url
+            # type" instead of retrying the page that was asked for.
+            self.status = 'Page not reachable - Ctrl+G for the text view, Ctrl+R to retry'
+            self.retry_certificate()
+            self.later_check(6.0)
             self.refresh_hud()
+            return
+        self.url = url
+        self.editing = False
+        self.hover = ''
+        self.refresh_hud()
+
+    def retry_certificate(self):
+        """A failed page may be a certificate the headless tab cannot click through.
+
+        Captive portals answer HTTPS with a certificate of their own, and Chromium's
+        error page has no "continue anyway" a headless tab could press. Security.
+        setIgnoreCertificateErrors is scoped to this tab and used only after the page
+        already failed, once per stay."""
+        page = self.page
+        if self.cert_tries or page is None:
+            return False
+        self.cert_tries += 1
+        self.status = 'Certificate not verifiable - retrying'
+
+        def work():
+            try:
+                page.ignore_certificates()
+            except RuntimeError as e:
+                log('webgfx: certificates: %s' % e)
+                return False
+            page.reload(ignore_cache=True)
+            return True
+        self.app.thread(work, lambda ok: None, lambda e: log('webgfx: retry: %s' % e))
+        return True
 
     def on_loading(self, on):
         self.loading = on

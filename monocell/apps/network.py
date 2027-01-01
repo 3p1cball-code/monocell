@@ -2,7 +2,7 @@
 import re
 import subprocess
 
-from .. import hardware
+from .. import hardware, portal
 from ..app import App
 from ..util import fit, which
 from ..widgets import ListView, button
@@ -46,6 +46,32 @@ def portal_address(connection, gateway=None):
     return 'http://%s/' % gateway if gateway else 'http://neverssl.com/'
 
 
+def explain_failure(text):
+    """The line to show when nmcli refuses: the few cases worth translating."""
+    lines = [l.strip() for l in (text or '').strip().splitlines() if l.strip()]
+    msg = lines[-1][:160] if lines else 'failed'
+    low = msg.lower()
+    if 'insufficient privileges' in low or 'not authorized' in low:
+        # on the console there is no polkit agent that could ask for a password
+        return ('no permission (polkit) - run: sudo ~/.local/share/monocell/deploy/'
+                'x61s/install-login.sh')
+    if 'secrets were required' in low:
+        return 'wrong password'
+    if 'no network with ssid' in low:
+        return 'network not there any more - r rescans'
+    if '802-11-wireless-security' in low or 'key-mgmt' in low:
+        return 'this network needs a password or a WPA-Enterprise setup'
+    return msg
+
+
+def portal_button_label(x, width):
+    """Label of the sign-in button: the full word, shortened at the window's edge."""
+    for label in ('Anmeldeseite', 'Anmeldung', 'Login'):
+        if x + len(label) + 3 <= width:
+            return label
+    return 'Login'
+
+
 def parse_networks(text):
     nets = {}
     for line in (text or '').splitlines():
@@ -81,6 +107,7 @@ class Network(App):
         super().__init__(wm, win)
         self.list = ListView()
         self.list.on_activate = self.connect
+        self.list.click_activates = True     # a click on a network is "connect to it"
         self.networks = []
         self.state = {}
         self.err = ''
@@ -163,8 +190,10 @@ class Network(App):
             if rc == 0:
                 self.msg = ok or msg
                 self.scan(rescan=False)
+                if any('connect' in a for a in args):
+                    self.look_for_portal()
             else:
-                self.err = (text.splitlines() or ['failed'])[-1][:160]
+                self.err = explain_failure(text)
                 self.invalidate()
 
         def fail(e):
@@ -172,6 +201,12 @@ class Network(App):
             self.err = str(e)
             self.invalidate()
         self.thread(work, done, fail)
+
+    def look_for_portal(self):
+        """A fresh connection: let the watcher look for a login page (once)."""
+        watch = getattr(self.wm, 'portal_watch', None)
+        if watch is not None:
+            self.later(4.0, lambda: watch.probe('connect'))
 
     def connect(self, net=None):
         net = net or self.list.current()
@@ -192,6 +227,13 @@ class Network(App):
         else:
             self.connect_with(net, '')
 
+    def wants_login(self):
+        """True when a login is waiting: the probe said so, or NetworkManager did."""
+        if getattr(self.wm, 'portal_state', None) == 'portal':
+            return True
+        return (self.state.get('connectivity') in ('portal', 'limited')
+                or known_portal(self.portal_name()))
+
     def portal_name(self):
         name = self.state.get('connection') or ''
         for n in self.networks:
@@ -200,14 +242,42 @@ class Network(App):
                 break
         return name
 
-    def portal_url(self):
-        return portal_address(self.portal_name(), hardware.default_gateway())
-
     def open_portal(self):
+        """Ask the network where its login page is, and open that - whatever the network.
+
+        No guessed address: the three probes tell a redirect, a 511 or an interception
+        apart, and only a real finding opens a page. When nothing is found the gateway
+        is the last place a login can hide."""
         if not self.state.get('connection'):
             self.wm.toast('Connect to a network first', 'yellow')
             return
-        self.wm.open('browser', url=self.portal_url(), gfx=True)
+        self.busy = 'looking for the login page...'
+        self.invalidate()
+
+        def work():
+            return portal.check()
+
+        def done(res):
+            self.busy = ''
+            self.invalidate()
+            state, url = res.get('state'), res.get('url') or ''
+            detail = res.get('detail') or ''
+            self.wm.set_portal(state, url, detail, res.get('at') or 0)
+            if state == 'portal' and url:
+                self.wm.toast('Sign-in page: %s' % detail, 'yellow')
+                self.wm.open('browser', url=url, gfx=True)
+            elif state == 'online':
+                self.wm.toast('No login needed - this network is open', 'accent')
+            else:
+                self.wm.toast('No sign-in page found (%s)' % detail, 'yellow')
+                self.wm.open('browser', url=portal_address(self.portal_name(),
+                                                           hardware.default_gateway()), gfx=True)
+
+        def bad(e):
+            self.busy = ''
+            self.invalidate()
+            self.wm.toast(str(e), 'red')
+        self.thread(work, done, bad)
 
     def connect_with(self, net, password):
         if self.busy:
@@ -228,8 +298,7 @@ class Network(App):
         st = self.state
         conn = st.get('connection') or ''
         on = st.get('radio', True)
-        portal = conn and (st.get('connectivity') in ('portal', 'limited')
-                           or known_portal(self.portal_name()))
+        portal = bool(conn) and self.wants_login()
         cv.put(1, 0, 'Network', th.c('accent', 'win', 1))
         chip = 'sign-in' if portal else 'connected' if conn else 'disconnected'
         col = 'yellow' if portal else 'accent' if conn else 'dim'
@@ -254,8 +323,9 @@ class Network(App):
         x += button(self, cv, x, 3, 'Wi-Fi off' if on else 'Wi-Fi on', 'radio') + 1
         if conn:
             x += button(self, cv, x, 3, 'Disconnect', 'off') + 1
-            label = 'Bahn WLAN' if known_portal(self.portal_name()) else 'Portal'
-            x += button(self, cv, x, 3, label, 'portal', primary=bool(portal)) + 1
+            # the network's own login page, whichever network it is
+            x += button(self, cv, x, 3, portal_button_label(x, w), 'portal',
+                        primary=bool(portal)) + 1
         y = 5
         cv.put(1, 4, '%d networks' % len(self.networks), th.c('dim', 'win'))
 
@@ -283,7 +353,7 @@ class Network(App):
             cv.put(1, h - 1, fit(msg, w - 2), th.c('red' if self.err else 'dim', 'win'))
         else:
             cv.put(1, h - 1,
-                   fit('enter connect  r rescan  w wifi on/off  d disconnect  p portal', w - 2),
+                   fit('enter connect  r rescan  w wifi on/off  d disconnect  p login page', w - 2),
                    th.c('dim', 'win'))
 
     # ------------------------------------------------------------ input

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Mauszeiger bleibt beim Scrollen stehen.** Mittlere Taste + Trackpoint/Maus
+  scrollt weiter das Fenster unter dem Zeiger, aber der Zeiger bleibt an der Stelle
+  stehen, wo das Scrollen begonnen hat; die Zelle darunter bleibt das Ziel. `term.py`
+  friert den Zeiger bei gehaltener mittlerer Taste ein und liefert nur noch das
+  Bewegungsdelta (`Mouse.dy`), `wm.handle_mouse` und `apps/webgfx.middle_scroll`
+  scrollen damit an der festen Position (auch für TRD/Web-Events ohne Delta). Neue
+  Tests in `tests/test_scroll.py`; auf X61s und Workstation eingespielt (01.01.2027).
+
+- **Unbekannte Zeichen: Transliteration und U+FFFD.** `util.py` transliteriert
+  Griechisch, Kyrillisch und Sonderbuchstaben (ł, đ, ı, ŋ …) nach NFKD, statt sie zu
+  `?` zu machen; häufige Emoji haben ASCII-Fallbacks, und was übrig bleibt, wird
+  U+FFFD statt `?` (die Fonts bilden es auf eine Platzhalterbox ab; `STRICT_ASCII`
+  bleibt bei `?`). `fbmode.ConsoleFont` und `vt.glyph` nutzen die U+FFFD-Glyphe. Test
+  in `tests/test_core.py`.
+
+- **Löschen auf Netzwerk- und Fremd-Mounts.** `apps/files.py` verschiebt nur noch auf
+  dem Home-Dateisystem per Rename in den Papierkorb. Auf CIFS/SMB3/NFS/sshfs/rclone
+  und anderen Dateisystemen löscht es endgültig statt lokal zu kopieren; Menü und
+  Bestätigung sagen „Delete permanently“ und warnen davor.
+
 - **KDE Connect: klare Meldung statt D-Bus-Fehler.** Ist ein gekoppeltes Gerät nicht
   erreichbar, zeigt die App beim Senden, Pingen oder Klingeln jetzt „<Name> is not
   reachable“ statt `error: No such object path …/share` und schickt gar nicht erst
@@ -18,6 +38,64 @@
   Celeron 540 nur einer, weil die CPU einen Kern hat. Große Läufe startet man
   mit `s` und lässt sie einfach laufen; der Temperatur-/Lüftergraph läuft weiter.
   Auf dem X61s installiert (18.12.2026).
+
+- **A portal that hands out no DNS is still found.** Hotel, train and airport
+  systems sometimes give you an address and nothing else until the login is done:
+  then every probe ends in "no name resolution" and the login page is only reachable
+  by address. After the gateway, `portal.check()` now also tries the DNS servers
+  (`/etc/resolv.conf` - the portal often *is* the DNS server) and whatever the DHCP
+  server named (RFC 8910 option 114, as far as `nmcli` shows it). A redirect or a 511
+  there is proof; an ordinary page counts only when it reads like a login
+  ("anmelden", "sign in", "hotspot", "Nutzungsbedingungen" ...), so a router's admin
+  page never opens by itself - it is only offered as the address to try.
+
+- **Wifi on the console: one click connects, and the refusal has a reason.** The
+  network list only connected on a double click or Enter - a single click just moved
+  the selection, so a click on a network looked like nothing happened. `ListView` grew
+  `click_activates` and the network list sets it: a row *is* the action there. And when
+  NetworkManager says "Insufficient privileges" (it does on a bare VT: Debian's polkit
+  rule wants an *active* session and there is no agent that could ask for a password),
+  the app says so and names the fix instead of passing the raw sentence on.
+  `deploy/x61s/install-login.sh` now installs a polkit rule for NetworkManager
+  (`50-monocell-network.rules`, the actions the Network app needs, for that one user),
+  so connecting works without an agent.
+
+- **Captive portals are found and opened by themselves.** A wifi that wants a login
+  looks like a broken network from the inside: names resolve somewhere odd, requests
+  come back with a page nobody asked for, HTTPS fails with `wrong version number`.
+  Until now Monocell only offered two hard-coded railway addresses by hand - and on a
+  train that is exactly the moment nothing works. The new `portal.py` asks the three
+  addresses phones and laptops use for this purpose
+  (`connectivitycheck.gstatic.com/generate_204`, `detectportal.firefox.com/success.txt`,
+  `nmcheck.gnome.org/...`) and **reads** the answer instead of following it: a redirect
+  names the login page, 511 means "authentication required", a page where a 204 or
+  "success" belongs means somebody is in the way. Two probes have to agree, so a proxy
+  that merely blocks one address does not turn into a login page that opens by itself.
+  **Watch** hangs on `nmcli monitor`, probes at start and every 90 s, and on a portal
+  puts a yellow `!` on the tray's network symbol, says so and opens the sign-in page in
+  the browser's graphics mode - once per network, never again after the page was
+  closed. When NetworkManager reports `full` again it says "online". The network app's
+  `p`/the button **Anmeldeseite** probes the network itself and opens what it found
+  (an open network says so and opens nothing, only when nothing answers is the
+  gateway the last resort); the browser probes on its own when a page
+  fails for network reasons (and offers *Find the network sign-in page* in its menu);
+  a certificate nobody can verify - portals use their own CA - is retried once with
+  `Security.setIgnoreCertificateErrors` instead of leaving Chromium's error page, which
+  a headless tab cannot click through. `tests/test_portal.py` (28 tests).
+
+- **Programs in a terminal can copy again (OSC 52).** Modern TUI programs -
+  opencode, vim, tmux, anything on a current toolkit - put a copy on the wire as
+  `ESC ] 52 ; <selection> ; <base64>`, and the parser dropped that sequence on the
+  floor: the app said "Copied to clipboard", Monocell's clipboard stayed empty. The
+  VT now decodes it (BEL and `ESC \` terminators, base64 with or without padding,
+  up to a megabyte) and hands the text to `wm.set_clipboard`: it lands in
+  `~/.cache/monocell/clipboard`, in `monocell-clip`, in KDE Connect's *send
+  clipboard* and - when Monocell runs inside a real terminal - in the surrounding
+  terminal's clipboard, as before. A toast names the window the text came from.
+  Read requests (`?`) are still not answered, child apps do not get the clipboard
+  back. Strings that run past their limit (a DCS/APC flood) are now swallowed up to
+  their terminator instead of spilling onto the screen as text. Five new tests in
+  `tests/test_core.py`.
 
 - **The ASCII look dithers its colours.** `ascii` art put one palette colour on
   every cell - the nearest hue - so a sky or a skin tone jumped between two entries

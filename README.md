@@ -123,11 +123,37 @@ Kalender. **Fn-Tasten** für Helligkeit und Lautstärke sowie
 Helligkeit braucht Schreibrechte auf `/sys/class/backlight/*/brightness` – dafür
 gibt es eine udev-Regel in `deploy/x61s/`. WLAN-Netze wählen, Passwort eingeben
 und das Radio ab-/anschalten: Startmenü → System → **Network**
-(NetworkManager/`nmcli`). Bei Captive Portals (z. B. ICE-WLAN) zeigt die App
-`sign-in`; **`p`/Portal** (bei Bahn-Netzen **Bahn WLAN**) öffnet den Browser mit
-der Anmeldeseite gleich im Grafikmodus: WIFI@DB über `wifi.bahn.de`, WIFIonICE
-über `login.wifionice.de`, sonst Gateway/`neverssl.com`. Beide Bahn-Logins stehen
-auch auf der Browser-Startseite und im Browser-Menü. Bluetooth-Geräte koppeln und
+(NetworkManager/`nmcli`). Bei Captive Portals (Bahn, Hotel, Flughafen) zeigt die App
+`sign-in`, und der Knopf **Anmeldeseite** (`p`) **sucht die Seite des Netzes** –
+kein fest eingetragener Link: die drei Sondieradressen, die Telefone und Laptops
+für diesen Zweck abfragen, und die Antwort darauf – eine Umleitung, ein 511, eine
+Seite, wo keine erwartet war. Gefundenes Login geht gleich im Grafikmodus auf.
+Meldet die Prüfung ein offenes Netz, sagt die App das und öffnet nichts; findet
+sie gar nichts, bleibt als letzte Möglichkeit das Gateway (bei Bahn-Netzen
+`wifi.bahn.de` bzw. `login.wifionice.de`). Netze, die bis zur Anmeldung **gar kein
+DNS** herausgeben (Zug, Hotel), werden über Adressen gesucht: Gateway, die
+DNS-Server selbst und eine vom DHCP genannte Portal-Adresse (RFC 8910) – eine
+Umleitung oder 511 dort ist Beweis, eine gewöhnliche Seite zählt nur, wenn sie wie
+eine Anmeldung aussieht.
+
+Ein **Klick** auf ein Netz verbindet (Doppelklick und `Enter` auch); ohne
+polkit-Agent auf der Konsole braucht NetworkManager dafür die Regel aus
+`deploy/x61s/install-login.sh` (`50-monocell-network.rules`) – fehlt sie, sagt die
+App das und nennt den Befehl.
+
+**Captive Portal, automatisch:** Ein eigener Wächter (`monocell/portal.py`) hängt an
+`nmcli monitor`, prüft beim Start und danach alle 90 s und schaltet sofort, wenn
+NetworkManager eine Anmeldung meldet. Findet er ein Portal, steht in der
+Taskleiste am Netz-Symbol ein **`!`** (gelb), es kommt ein Hinweis, und die
+**Anmeldeseite öffnet sich von selbst** im Grafikmodus – die Seite braucht fast
+immer JavaScript. Das passiert einmal je Netz; wer die Seite wegklickt, bekommt sie
+nicht bei jeder Prüfung wieder. Ist die Anmeldung durch, meldet `nmcli monitor`
+„full“ → Hinweis „online“. Zwei Prüfungen müssen sich einig sein, damit ein
+Proxy auf einem normalen Netz nicht zur Anmeldeseite wird. Antwortet eine
+HTTPS-Seite mit einem Zertifikat, das niemand prüfen kann (Portale haben ihre
+eigene CA), lädt der Grafikmodus sie einmal mit `Security.
+setIgnoreCertificateErrors` nach – Chromium kann in einem headless Tab nicht auf
+„Trotzdem fortfahren“ klicken. Bluetooth-Geräte koppeln und
 verbinden: Startmenü → System → **Bluetooth**, oder Klick auf das Bluetooth-Symbol
 in der Taskleiste (`bluetoothctl`/BlueZ, mit Pairing-Agent).
 
@@ -186,6 +212,12 @@ monocell-clip --clear
   `Ctrl+F` suchen. Erkennt die Textansicht eine reine JavaScript-Seite, sagt sie es.
   Die Startseite führt unter „WLAN login pages“ die Bahn-Logins (WIFI@DB,
   WIFIonICE) mit einem Klick; das Browser-Menü ebenso.
+  **WLAN-Anmeldung (Captive Portal):** Scheitert eine Seite an der Namensauflösung,
+  an einer Zeitüberschreitung oder an einer abgefangenen HTTPS-Verbindung, sagt die
+  Fehlerseite das und der Browser **sucht selbst die Anmeldeseite** – findet er sie,
+  springt er direkt in den Grafikmodus auf das Login. Dasselbe von Hand über
+  *Find the network sign-in page* im Browser-Menü. Der Hintergrund-Wächter des
+  Systems macht es zusätzlich beim Start und bei jedem Netzwechsel von selbst.
   **`Ctrl+G`** (oder `Gfx` in der Leiste) zeigt dieselbe Seite als **echte Pixel**: ein
   headless Chromium/Brave rendert sie und schickt über das DevTools-Protokoll ein Bild,
   sobald sich etwas ändert (kein Dauerfeuer; die Seite wartet auf unsere Bestätigung,
