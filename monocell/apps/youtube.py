@@ -4,6 +4,7 @@ yt-dlp resolves searches and downloads a 480p-max MP4 into the cache; the existi
 app does the actual playback. Personal recommendations use the account cookies of a
 browser or an exported Netscape cookies.txt - no API key, no password.
 """
+import glob
 import json
 import os
 import re
@@ -23,6 +24,15 @@ SIGNIN_CHOICES = ['off'] + list(BROWSERS) + ['cookies.txt']
 DEFAULT_COOKIES = os.path.join(CONFIG_DIR, 'youtube-cookies.txt')
 REC_LIMIT = 25
 REC_TTL = 900             # seconds a cached recommendation list is shown before refreshing
+DOWNLOAD_RETRIES = 2      # fresh yt-dlp runs after a transient CDN error (403 etc.)
+_TRANSIENT_RE = re.compile(
+    r'(HTTP Error (?:403|408|429|5\d\d)|unable to download video data'
+    r'|connection (?:reset|refused|aborted)|timed out|EOF occurred'
+    r'|Temporary failure in name resolution)', re.I)
+
+
+def is_transient_error(msg):
+    return bool(_TRANSIENT_RE.search(msg or ''))
 
 
 def auth_args(cfg):
@@ -177,6 +187,7 @@ class Youtube(App):
         self.loading_recs = False
         self.pct = 0
         self.downloading = False
+        self.cancelled = False
         self.proc = None
         self.cache = os.path.join(CACHE_DIR, 'youtube')
         self.rec_cache = os.path.join(self.cache, 'recommendations.json')
@@ -353,32 +364,47 @@ class Youtube(App):
             return
         ensure_dirs()
         os.makedirs(self.cache, exist_ok=True)
-        tmp = path
+        self.cancelled = False
+        self._start_download(e, path, 0)
+
+    def _cleanup_partial(self, path):
+        for p in [path] + glob.glob(glob.escape(path) + '*'):
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+            except OSError:
+                pass
+
+    def _start_download(self, e, path, attempt):
         cmd = ['yt-dlp', '--no-warnings', '--newline', '--progress',
                '-f', 'bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/b[height<=480]/b',
-               '--merge-output-format', 'mp4', '-o', tmp, e['url']]
+               '--merge-output-format', 'mp4', '-o', path, e['url']]
         try:
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                          text=True, bufsize=1)
         except OSError as ex:
+            self.downloading = False
             self.err = str(ex)
+            self.invalidate()
             return
+        proc = self.proc
         self.downloading = True
         self.pct = 0
-        self.status = 'Downloading...'
+        self.status = ('Retrying (%d/%d)...' % (attempt, DOWNLOAD_RETRIES)
+                       if attempt else 'Downloading...')
         self.err = ''
         self.invalidate()
 
         def pump():
             last = ''
-            for line in self.proc.stdout:
+            for line in proc.stdout:
                 last = line.strip()
                 m = re.search(r'\[download\]\s+([\d.]+)%', line)
                 if m:
                     pct = float(m.group(1))
                     self.wm.loop.call_soon_threadsafe(lambda pct=pct, last=last: self.on_progress(pct, last))
-            rc = self.proc.wait()
-            self.wm.loop.call_soon_threadsafe(lambda: self.on_done(e, path, tmp, rc, last))
+            rc = proc.wait()
+            self.wm.loop.call_soon_threadsafe(lambda: self.on_done(e, path, rc, last, attempt))
 
         threading.Thread(target=pump, daemon=True).start()
 
@@ -389,37 +415,35 @@ class Youtube(App):
         self.status = re.sub(r'^\[download\]\s*', '', line)[:110]
         self.invalidate()
 
-    def on_done(self, e, path, tmp, rc, last):
+    def on_done(self, e, path, rc, last, attempt=0):
         self.downloading = False
         self.proc = None
-        if self.win.closed:
+        if self.win.closed or self.cancelled:
             return
-        if rc == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 20000:
-            try:
-                os.replace(tmp, path)
-            except OSError as ex:
-                self.err = str(ex)
-                self.invalidate()
-                return
+        if rc == 0 and os.path.isfile(path) and os.path.getsize(path) > 20000:
             self.status = 'Ready'
             self.wm.open('video', path=path)
         else:
-            self.err = (last or 'download failed')[:160]
+            msg = (last or 'download failed')[:160]
+            if attempt < DOWNLOAD_RETRIES and is_transient_error(msg):
+                self._cleanup_partial(path)
+                self._start_download(e, path, attempt + 1)
+                return
+            self.err = msg
             self.status = ''
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+            self._cleanup_partial(path)
         self.invalidate()
 
     def cancel(self):
         if self.proc and self.downloading:
+            self.cancelled = True
             try:
                 self.proc.kill()
             except OSError:
                 pass
             self.status = 'Cancelled'
             self.downloading = False
+            self.invalidate()
 
     def on_close(self):
         self.cancel()

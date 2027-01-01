@@ -135,5 +135,18 @@ class TestFetch(unittest.TestCase):
         self.assertIn('Not signed in', str(cm.exception))
 
 
+class TestTransientErrors(unittest.TestCase):
+    def test_cdn_403_is_retried(self):
+        self.assertTrue(youtube.is_transient_error(
+            'ERROR: unable to download video data: HTTP Error 403: Forbidden'))
+        self.assertTrue(youtube.is_transient_error('ERROR: HTTP Error 503: Service Unavailable'))
+
+    def test_permanent_errors_are_not_retried(self):
+        for msg in ('ERROR: Video unavailable',
+                    'ERROR: Requested format is not available',
+                    'ERROR: Sign in to confirm you are not a bot'):
+            self.assertFalse(youtube.is_transient_error(msg))
+
+
 if __name__ == '__main__':
     unittest.main()
